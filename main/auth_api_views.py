@@ -1,4 +1,6 @@
 from django.contrib.auth import authenticate
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -7,6 +9,25 @@ from rest_framework.response import Response
 from .forms import RegisterForm
 
 
+@extend_schema(
+    tags=["Auth"],
+    summary="Register a new account",
+    request=inline_serializer(
+        name="RegisterRequest",
+        fields={
+            "full_name": serializers.CharField(),
+            "email": serializers.EmailField(),
+            "password": serializers.CharField(),
+        },
+    ),
+    responses={
+        201: inline_serializer(
+            name="RegisterResponse",
+            fields={"detail": serializers.CharField()},
+        ),
+        400: OpenApiResponse(description="Validation error."),
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def api_register(request):
@@ -17,6 +38,28 @@ def api_register(request):
     return Response({"detail": "Akun berhasil dibuat. Silakan login."}, status=201)
 
 
+@extend_schema(
+    tags=["Auth"],
+    summary="Login and obtain auth token",
+    request=inline_serializer(
+        name="LoginRequest",
+        fields={
+            "email": serializers.EmailField(),
+            "password": serializers.CharField(),
+        },
+    ),
+    responses={
+        200: inline_serializer(
+            name="LoginResponse",
+            fields={
+                "token": serializers.CharField(),
+                "name": serializers.CharField(),
+                "email": serializers.EmailField(),
+            },
+        ),
+        400: OpenApiResponse(description="Invalid email or password."),
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def api_login(request):
@@ -34,6 +77,15 @@ def api_login(request):
     })
 
 
+@extend_schema(
+    tags=["Auth"],
+    summary="Logout and revoke current auth token",
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Logged out."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def api_logout(request):
@@ -41,6 +93,20 @@ def api_logout(request):
     return Response(status=204)
 
 
+@extend_schema(
+    tags=["Auth"],
+    summary="Get currently authenticated user",
+    responses={
+        200: inline_serializer(
+            name="CurrentUserResponse",
+            fields={
+                "name": serializers.CharField(),
+                "email": serializers.EmailField(),
+            },
+        ),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def api_me(request):
