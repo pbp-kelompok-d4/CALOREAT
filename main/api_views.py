@@ -5,7 +5,6 @@ from django.core.cache import cache
 from django.db import IntegrityError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import status
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -321,6 +320,30 @@ def review_detail(request, review_id):
 
 
 # Catalog
+@extend_schema(
+    methods=["GET"],
+    tags=["Catalog"],
+    summary="Browse or search food catalog",
+    parameters=[
+        OpenApiParameter(
+            name="q",
+            type=str,
+            description="Optional search query for food products.",
+        ),
+        OpenApiParameter(
+            name="page",
+            type=int,
+            description="Page number (1-indexed, defaults to 1).",
+        ),
+    ],
+    responses={
+        200: CatalogResponseSerializer,
+        502: OpenApiResponse(
+            response=CatalogResponseSerializer,
+            description="Upstream Open Food Facts error.",
+        ),
+    },
+)
 @api_view(["GET", "HEAD"])
 @permission_classes([AllowAny])
 def catalog_list(request):
@@ -345,6 +368,54 @@ def catalog_list(request):
 
 
 # Calorie Tracker
+class MacroSummarySerializer(serializers.Serializer):
+    consumed_g = serializers.FloatField()
+    target_g = serializers.FloatField(allow_null=True)
+
+
+class OpenFoodFactsProductSerializer(serializers.Serializer):
+    code = serializers.CharField(allow_blank=True)
+    name = serializers.CharField()
+    brand = serializers.CharField(allow_blank=True)
+    image = serializers.CharField(allow_blank=True)
+    kcal_100g = serializers.FloatField(allow_null=True)
+    protein_100g = serializers.FloatField(allow_null=True)
+    carbs_100g = serializers.FloatField(allow_null=True)
+    fat_100g = serializers.FloatField(allow_null=True)
+    serving_g = serializers.FloatField(allow_null=True)
+    nutriscore = serializers.CharField(allow_blank=True)
+    has_nutrition = serializers.BooleanField()
+
+
+CALORIE_SUMMARY_SCHEMA = inline_serializer(
+    name="CalorieSummaryResponse",
+    fields={
+        "date": serializers.DateField(),
+        "consumed_kcal": serializers.FloatField(),
+        "goal_kcal": serializers.IntegerField(allow_null=True),
+        "remaining_kcal": serializers.FloatField(allow_null=True),
+        "over_goal": serializers.BooleanField(),
+        "macros": inline_serializer(
+            name="CalorieMacrosSummary",
+            fields={
+                "carbs": MacroSummarySerializer(),
+                "protein": MacroSummarySerializer(),
+                "fat": MacroSummarySerializer(),
+            },
+        ),
+        "needs": serializers.DictField(),
+    },
+)
+
+CALORIE_ENTRY_MUTATION_SCHEMA = inline_serializer(
+    name="CalorieEntryMutationResponse",
+    fields={
+        "entry": FoodEntrySerializer(),
+        "summary": CALORIE_SUMMARY_SCHEMA,
+    },
+)
+
+
 def _parse_query_date(request, key="date"):
     try:
         return _selected_date(request.query_params.get(key)), None
@@ -352,6 +423,26 @@ def _parse_query_date(request, key="date"):
         return None, Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Retrieve current user's calorie profile",
+    responses={
+        200: CalorieProfileSerializer,
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
+@extend_schema(
+    methods=["PUT", "PATCH"],
+    tags=["Calorie Tracker"],
+    summary="Update current user's calorie profile",
+    request=CalorieProfileSerializer,
+    responses={
+        200: CalorieProfileSerializer,
+        400: OpenApiResponse(description="Validation error."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
 @api_view(["GET", "HEAD", "PUT", "PATCH"])
 @permission_classes([IsAuthenticated])
 def calorie_profile_detail(request):
@@ -371,6 +462,43 @@ def calorie_profile_detail(request):
     return Response(serializer.data)
 
 
+@extend_schema(
+    methods=["GET"],
+    operation_id="v1_calorie_entries_list",
+    tags=["Calorie Tracker"],
+    summary="List food entries for a date",
+    parameters=[
+        OpenApiParameter(
+            name="date",
+            type=str,
+            description="ISO date (YYYY-MM-DD, defaults to today; future dates not allowed).",
+        ),
+    ],
+    responses={
+        200: inline_serializer(
+            name="CalorieEntryListResponse",
+            fields={
+                "date": serializers.DateField(),
+                "entries": FoodEntrySerializer(many=True),
+                "meal_totals": serializers.DictField(child=serializers.FloatField()),
+            },
+        ),
+        400: OpenApiResponse(description="Invalid or future date."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
+@extend_schema(
+    methods=["POST"],
+    tags=["Calorie Tracker"],
+    summary="Log a food entry",
+    request=FoodEntrySerializer,
+    responses={
+        201: CALORIE_ENTRY_MUTATION_SCHEMA,
+        400: OpenApiResponse(description="Validation error."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        403: OpenApiResponse(description="Complete calorie profile required before logging food."),
+    },
+)
 @api_view(["GET", "HEAD", "POST"])
 @permission_classes([IsAuthenticated])
 def calorie_entry_list(request):
@@ -415,6 +543,38 @@ def calorie_entry_list(request):
     )
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Retrieve a food entry",
+    responses={
+        200: FoodEntrySerializer,
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        404: OpenApiResponse(description="Food entry not found."),
+    },
+)
+@extend_schema(
+    methods=["PUT", "PATCH"],
+    tags=["Calorie Tracker"],
+    summary="Update a food entry",
+    request=FoodEntrySerializer,
+    responses={
+        200: CALORIE_ENTRY_MUTATION_SCHEMA,
+        400: OpenApiResponse(description="Validation error."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        404: OpenApiResponse(description="Food entry not found."),
+    },
+)
+@extend_schema(
+    methods=["DELETE"],
+    tags=["Calorie Tracker"],
+    summary="Delete a food entry",
+    responses={
+        204: OpenApiResponse(description="Food entry deleted."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        404: OpenApiResponse(description="Food entry not found."),
+    },
+)
 @api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
 @permission_classes([IsAuthenticated])
 def calorie_entry_detail(request, entry_id):
@@ -444,6 +604,23 @@ def calorie_entry_detail(request, entry_id):
     )
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Get daily calorie and macro summary",
+    parameters=[
+        OpenApiParameter(
+            name="date",
+            type=str,
+            description="ISO date (YYYY-MM-DD, defaults to today; future dates not allowed).",
+        ),
+    ],
+    responses={
+        200: CALORIE_SUMMARY_SCHEMA,
+        400: OpenApiResponse(description="Invalid or future date."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
 @api_view(["GET", "HEAD"])
 @permission_classes([IsAuthenticated])
 def calorie_summary(request):
@@ -453,6 +630,39 @@ def calorie_summary(request):
     return Response(_summary(request.user, selected))
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Get 7-day calorie summary",
+    parameters=[
+        OpenApiParameter(
+            name="end",
+            type=str,
+            description="End ISO date (YYYY-MM-DD, defaults to today; future dates not allowed).",
+        ),
+    ],
+    responses={
+        200: inline_serializer(
+            name="CalorieWeekSummaryResponse",
+            fields={
+                "start": serializers.DateField(),
+                "end": serializers.DateField(),
+                "goal_kcal": serializers.IntegerField(allow_null=True),
+                "days": inline_serializer(
+                    name="CalorieWeekDay",
+                    fields={
+                        "date": serializers.DateField(),
+                        "kcal": serializers.FloatField(),
+                        "goal_kcal": serializers.IntegerField(allow_null=True),
+                    },
+                    many=True,
+                ),
+            },
+        ),
+        400: OpenApiResponse(description="Invalid or future date."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+    },
+)
 @api_view(["GET", "HEAD"])
 @permission_classes([IsAuthenticated])
 def calorie_week_summary(request):
@@ -480,6 +690,38 @@ def calorie_week_summary(request):
     )
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Search foods via Open Food Facts",
+    parameters=[
+        OpenApiParameter(
+            name="q",
+            type=str,
+            required=True,
+            description="Search query (2–100 characters).",
+        ),
+        OpenApiParameter(
+            name="page",
+            type=int,
+            description="Page number (1–100, defaults to 1).",
+        ),
+    ],
+    responses={
+        200: inline_serializer(
+            name="CalorieFoodSearchResponse",
+            fields={
+                "results": OpenFoodFactsProductSerializer(many=True),
+                "page": serializers.IntegerField(),
+                "page_size": serializers.IntegerField(),
+            },
+        ),
+        400: OpenApiResponse(description="Invalid query or page."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        429: OpenApiResponse(description="Rate limit exceeded."),
+        502: OpenApiResponse(description="Upstream Open Food Facts service unavailable."),
+    },
+)
 @api_view(["GET", "HEAD"])
 @permission_classes([IsAuthenticated])
 def calorie_food_search(request):
@@ -516,6 +758,24 @@ def calorie_food_search(request):
     return Response({"results": results, "page": page, "page_size": 10})
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Calorie Tracker"],
+    summary="Look up food product by barcode via Open Food Facts",
+    responses={
+        200: inline_serializer(
+            name="CalorieFoodBarcodeResponse",
+            fields={
+                "result": OpenFoodFactsProductSerializer(),
+            },
+        ),
+        400: OpenApiResponse(description="Invalid barcode (must be 8–14 digits)."),
+        401: OpenApiResponse(description="Authentication credentials were not provided."),
+        404: OpenApiResponse(description="Product not found."),
+        429: OpenApiResponse(description="Rate limit exceeded."),
+        502: OpenApiResponse(description="Upstream Open Food Facts service unavailable."),
+    },
+)
 @api_view(["GET", "HEAD"])
 @permission_classes([IsAuthenticated])
 def calorie_food_barcode(request, code):
