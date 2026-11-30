@@ -1,5 +1,11 @@
+import re
+from datetime import timedelta
+
+from django.core.cache import cache
 from django.db import IntegrityError
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import status
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -14,12 +20,21 @@ from rest_framework.decorators import (
     permission_classes,
 )
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from main.calorie_views import _needs
-from main.models import CalorieProfile, PortionGuide, Reviews
+from main.calorie_views import MEALS, _needs, _profile_for, _selected_date, _summary
+from main.catalog_views import _build_catalog_payload
+from main.models import CalorieProfile, FoodEntry, PortionGuide, Reviews
+from main.off import OpenFoodFactsError, get_by_barcode, search_cache_key, search_products
 from main.permissions import IsReviewCreatorOrSuperuserDeleteOrReadOnly, IsStaffOrReadOnly
-from main.serializers import PortionGuideSerializer, ReviewsSerializer
+from main.serializers import (
+    CalorieProfileSerializer,
+    CatalogResponseSerializer,
+    FoodEntrySerializer,
+    PortionGuideSerializer,
+    ReviewsSerializer,
+)
 
 STAR_FILTER_MAP = {
     "5": "★★★★★",
@@ -303,3 +318,217 @@ def review_detail(request, review_id):
     serializer.is_valid(raise_exception=True)
     serializer.save()
     return Response(serializer.data)
+
+
+# Catalog
+@api_view(["GET", "HEAD"])
+@permission_classes([AllowAny])
+def catalog_list(request):
+    payload = _build_catalog_payload(request)
+    page_obj = payload["page_obj"]
+    serializer = CatalogResponseSerializer(
+        {
+            "status": "error" if payload["error"] else "success",
+            "query": payload["q"],
+            "page": page_obj.number,
+            "total_pages": page_obj.paginator.num_pages,
+            "has_next": page_obj.has_next(),
+            "has_previous": page_obj.has_previous(),
+            "total": payload["total"],
+            "results": payload["foods"],
+        }
+    )
+    return Response(
+        serializer.data,
+        status=status.HTTP_502_BAD_GATEWAY if payload["error"] else status.HTTP_200_OK,
+    )
+
+
+# Calorie Tracker
+def _parse_query_date(request, key="date"):
+    try:
+        return _selected_date(request.query_params.get(key)), None
+    except ValueError as error:
+        return None, Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(["GET", "HEAD", "PUT", "PATCH"])
+@permission_classes([IsAuthenticated])
+def calorie_profile_detail(request):
+    profile = _profile_for(request.user)
+    if request.method in ("GET", "HEAD"):
+        serializer = CalorieProfileSerializer(profile, context={"request": request})
+        return Response(serializer.data)
+
+    serializer = CalorieProfileSerializer(
+        profile,
+        data=request.data,
+        partial=request.method == "PATCH",
+        context={"request": request},
+    )
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response(serializer.data)
+
+
+@api_view(["GET", "HEAD", "POST"])
+@permission_classes([IsAuthenticated])
+def calorie_entry_list(request):
+    if request.method in ("GET", "HEAD"):
+        selected, error_response = _parse_query_date(request)
+        if error_response is not None:
+            return error_response
+
+        entries = list(FoodEntry.objects.filter(user=request.user, date=selected))
+        totals = {meal: 0.0 for meal in MEALS}
+        for entry in entries:
+            totals[entry.meal] += entry.kcal
+
+        serializer = FoodEntrySerializer(
+            entries,
+            many=True,
+            context={"request": request},
+        )
+        return Response(
+            {
+                "date": selected.isoformat(),
+                "entries": serializer.data,
+                "meal_totals": {meal: round(value, 1) for meal, value in totals.items()},
+            }
+        )
+
+    if not _needs(_profile_for(request.user))["complete"]:
+        return Response(
+            {"detail": "Please complete your calorie profile before logging food."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    serializer = FoodEntrySerializer(data=request.data, context={"request": request})
+    serializer.is_valid(raise_exception=True)
+    entry = serializer.save()
+    return Response(
+        {
+            "entry": serializer.data,
+            "summary": _summary(request.user, entry.date),
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def calorie_entry_detail(request, entry_id):
+    entry = get_object_or_404(FoodEntry, pk=entry_id, user=request.user)
+
+    if request.method in ("GET", "HEAD"):
+        serializer = FoodEntrySerializer(entry, context={"request": request})
+        return Response(serializer.data)
+
+    if request.method == "DELETE":
+        entry.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    serializer = FoodEntrySerializer(
+        entry,
+        data=request.data,
+        partial=request.method == "PATCH",
+        context={"request": request},
+    )
+    serializer.is_valid(raise_exception=True)
+    entry = serializer.save()
+    return Response(
+        {
+            "entry": serializer.data,
+            "summary": _summary(request.user, entry.date),
+        }
+    )
+
+
+@api_view(["GET", "HEAD"])
+@permission_classes([IsAuthenticated])
+def calorie_summary(request):
+    selected, error_response = _parse_query_date(request)
+    if error_response is not None:
+        return error_response
+    return Response(_summary(request.user, selected))
+
+
+@api_view(["GET", "HEAD"])
+@permission_classes([IsAuthenticated])
+def calorie_week_summary(request):
+    selected, error_response = _parse_query_date(request, "end")
+    if error_response is not None:
+        return error_response
+
+    needs = _needs(_profile_for(request.user))
+    goal = needs["goal_kcal"]
+    start = selected - timedelta(days=6)
+    daily = {start + timedelta(days=i): 0.0 for i in range(7)}
+    for entry in FoodEntry.objects.filter(user=request.user, date__range=(start, selected)):
+        daily[entry.date] += entry.kcal
+
+    return Response(
+        {
+            "start": start.isoformat(),
+            "end": selected.isoformat(),
+            "goal_kcal": goal,
+            "days": [
+                {"date": day.isoformat(), "kcal": round(total, 1), "goal_kcal": goal}
+                for day, total in daily.items()
+            ],
+        }
+    )
+
+
+@api_view(["GET", "HEAD"])
+@permission_classes([IsAuthenticated])
+def calorie_food_search(request):
+    query = request.query_params.get("q", "").strip()
+    if len(query) < 2:
+        return Response({"detail": "query_too_short"}, status=status.HTTP_400_BAD_REQUEST)
+    if len(query) > 100:
+        return Response({"detail": "invalid_query"}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        page = int(request.query_params.get("page", "1"))
+        if page < 1 or page > 100:
+            raise ValueError
+    except ValueError:
+        return Response({"detail": "invalid_page"}, status=status.HTTP_400_BAD_REQUEST)
+
+    if cache.get(search_cache_key(query, page)) is None:
+        if not cache.add(f"off:user-throttle:{request.user.pk}", 1, timeout=2):
+            return Response({"detail": "slow_down"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        minute_key = timezone.now().strftime("%Y%m%d%H%M")
+        counter_key = f"off:global-throttle:{minute_key}"
+        cache.add(counter_key, 0, timeout=120)
+        count = cache.incr(counter_key)
+        if count > 10:
+            cache.decr(counter_key)
+            return Response({"detail": "slow_down"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+    try:
+        results = search_products(query, page)
+    except OpenFoodFactsError as error:
+        if error.status == 429:
+            return Response({"detail": "slow_down"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        return Response({"detail": "upstream_unavailable"}, status=status.HTTP_502_BAD_GATEWAY)
+
+    return Response({"results": results, "page": page, "page_size": 10})
+
+
+@api_view(["GET", "HEAD"])
+@permission_classes([IsAuthenticated])
+def calorie_food_barcode(request, code):
+    if not re.fullmatch(r"\d{8,14}", code):
+        return Response({"detail": "invalid_barcode"}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        product = get_by_barcode(code)
+    except OpenFoodFactsError as error:
+        if error.status == 429:
+            return Response({"detail": "slow_down"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        return Response({"detail": "upstream_unavailable"}, status=status.HTTP_502_BAD_GATEWAY)
+
+    if not product:
+        return Response({"detail": "product_not_found"}, status=status.HTTP_404_NOT_FOUND)
+    return Response({"result": product})
