@@ -6,3 +6,4 @@ selenium
 whitenoise
 requests
 djangorestframework~=3.18.3
+drf-spectacular
