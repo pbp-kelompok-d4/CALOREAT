@@ -284,7 +284,7 @@ class PortionGuideSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at", "updated_at", "personalized_portions"]
 
-    def get_personalized_portions(self, guide):
+    def get_personalized_portions(self, guide) -> dict[str, int] | None:
         meal_targets = self.context.get("meal_targets", {})
         target_kcal = meal_targets.get(guide.meal_type)
         if not target_kcal or not all((
@@ -328,13 +328,13 @@ class ReviewsSerializer(serializers.ModelSerializer):
             "date",
         ]
 
-    def get_can_edit(self, obj):
+    def get_can_edit(self, obj) -> bool:
         request = self.context.get("request")
         if request is None or not request.user.is_authenticated:
             return False
         return obj.created_by_id is not None and obj.created_by_id == request.user.id
 
-    def get_can_delete(self, obj):
+    def get_can_delete(self, obj) -> bool:
         request = self.context.get("request")
         if request is None or not request.user.is_authenticated:
             return False
