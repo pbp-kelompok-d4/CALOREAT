@@ -89,7 +89,10 @@ def api_login(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def api_logout(request):
-    request.user.auth_token.delete()
+    if request.auth is not None:
+        request.auth.delete()
+    else:
+        Token.objects.filter(user=request.user).delete()
     return Response(status=204)
 
 

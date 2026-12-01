@@ -1,4 +1,5 @@
 from django.urls import path
+from rest_framework.authtoken import views as authtoken_views
 from main import api_views, auth_api_views
 
 app_name = "api"
@@ -19,6 +20,7 @@ urlpatterns = [
     path("calorie/foods/search/", api_views.calorie_food_search, name="calorie-food-search"),
     path("calorie/foods/barcode/<str:code>/", api_views.calorie_food_barcode, name="calorie-food-barcode"),
 
+    path("auth/token/", authtoken_views.obtain_auth_token, name="api_token_auth"),
     path("auth/register/", auth_api_views.api_register, name="auth-register"),
     path("auth/login/", auth_api_views.api_login, name="auth-login"),
     path("auth/logout/", auth_api_views.api_logout, name="auth-logout"),

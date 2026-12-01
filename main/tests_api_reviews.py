@@ -84,19 +84,19 @@ class ReviewAPITest(APITestCase):
     def test_guest_cannot_write(self):
         self.assertEqual(
             self.client.post(self.list_url, self.payload, format="json").status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
             self.client.put(self.detail_url, self.payload, format="json").status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
             self.client.patch(self.detail_url, {"star": "★☆☆☆☆"}, format="json").status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
             self.client.delete(self.detail_url).status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(Reviews.objects.count(), 1)
 
@@ -307,3 +307,25 @@ class ReviewAPITest(APITestCase):
 
         delete_response = client.delete(created_url, HTTP_X_CSRFTOKEN=token)
         self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_token_auth_login_review_write_logout_and_cors(self):
+        token_response = self.client.post(
+            reverse("api:api_token_auth"),
+            {"username": "other@example.com", "password": "test-password"},
+            format="json",
+            HTTP_ORIGIN="http://localhost:5000",
+        )
+        self.assertEqual(token_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(token_response["Access-Control-Allow-Origin"], "*")
+        token = token_response.data["token"]
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+        create_response = self.client.post(self.list_url, self.payload, format="json")
+        self.assertEqual(create_response.status_code, status.HTTP_201_CREATED)
+
+        logout_response = self.client.post(reverse("api:auth-logout"))
+        self.assertEqual(logout_response.status_code, status.HTTP_204_NO_CONTENT)
+
+        # Revoked token is rejected with 401
+        revoked_response = self.client.post(self.list_url, self.payload, format="json")
+        self.assertEqual(revoked_response.status_code, status.HTTP_401_UNAUTHORIZED)
