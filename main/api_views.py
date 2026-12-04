@@ -12,7 +12,7 @@ from drf_spectacular.utils import (
     inline_serializer,
 )
 from rest_framework import serializers, status
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
@@ -221,7 +221,7 @@ def _check_object_permissions(request, obj, perm_classes=REVIEW_PERMISSION_CLASS
     },
 )
 @api_view(["GET", "HEAD", "POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes(REVIEW_PERMISSION_CLASSES)
 def review_list(request):
     if request.method in ("GET", "HEAD"):
@@ -294,7 +294,7 @@ def review_list(request):
     },
 )
 @api_view(["GET", "HEAD", "PUT", "PATCH", "DELETE"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes(REVIEW_PERMISSION_CLASSES)
 def review_detail(request, review_id):
     review = get_object_or_404(Reviews, pk=review_id)
@@ -712,7 +712,7 @@ def calorie_week_summary(request):
             name="CalorieFoodSearchResponse",
             fields={
                 "results": OpenFoodFactsProductSerializer(many=True),
-                "page": serializers.IntegerField(),
+                "page": serializers.IntegerField(), 
                 "page_size": serializers.IntegerField(),
             },
         ),
