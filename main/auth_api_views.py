@@ -66,6 +66,7 @@ def api_logout(request):
                 "name": serializers.CharField(),
                 "email": serializers.EmailField(),
                 "is_admin": serializers.BooleanField(),
+                "is_staff": serializers.BooleanField(),
             },
         ),
         401: OpenApiResponse(description="Authentication credentials were not provided."),
@@ -78,4 +79,5 @@ def api_me(request):
         "name": request.user.get_full_name(),
         "email": request.user.email,
         "is_admin": request.user.is_superuser,
+        "is_staff": request.user.is_staff,
     })
